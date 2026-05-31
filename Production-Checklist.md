@@ -1,166 +1,79 @@
 # Production Checklist
 
-Things to add before putting this in front of real webhook traffic.
+Things to confirm before putting this in front of real webhook traffic.
 
 ## Must-have
 
-- [x] **HTTPS only.** Webhooks send sensitive payloads. Behind Caddy, nginx, Cloudflare, or your platform's TLS termination.
-- [x] **HMAC verification on every public source.** Set `WEBHOOK_SECRET`. No exceptions for Stripe / GitHub / Cal.com.
-- [x] **Verified Resend sender domain.** The default `onresend.dev` gets spam-filtered.
-- [x] **Health check endpoint.** Already at `/health`, used by `docker-compose.yml`.
+- [x] **HTTPS only.** Behind Caddy, nginx, Cloudflare, or your platform's TLS termination.
+- [x] **HMAC verification on every public source.** Set `WEBHOOK_SECRET`. The verifier picks the right per-provider scheme from the source path. No exceptions for Stripe, GitHub, Cal.com or Linear.
+- [x] **Verified Resend sender domain.** The default `onresend.dev` sender gets spam-filtered.
+- [x] **Persistent dead-letter volume.** Mount a volume at `/app/data` so failures survive a redeploy.
+- [x] **Health check endpoint.** `/health`, already used by `docker-compose.yml`.
 - [x] **Restart policy.** `restart: unless-stopped` in compose, or platform equivalent.
-- [x] **Logs to stdout.** Already done. Pipe to your log aggregator (BetterStack, Axiom, Datadog).
+- [x] **Logs to stdout.** Pipe to your log aggregator.
+- [x] **Protect `/dead-letter`.** It returns stored payloads; keep it behind platform auth or a private network if your payloads are sensitive.
 
 ## Should-have
 
+### Tune the retry queue
+
+The defaults (5 attempts, 500ms base, 30s cap, full jitter) suit most setups. If Resend rate-limits you under bursts, raise `RETRY_MAX_ATTEMPTS` and `RETRY_MAX_DELAY_MS` so the backoff rides out the limit window rather than dead-lettering early.
+
+### Alert on the dead-letter count
+
+A rising count from `GET /dead-letter` is the single most useful signal that delivery is broken. Scrape it or alert on the log line, and triage by reading each entry's `error` field.
+
 ### Rate limiting
 
-Prevent webhook abuse if your URL leaks.
+Prevent abuse if your URL leaks. Add `express-rate-limit` on `/hooks`, or rate-limit at the proxy:
 
 ```js
 const rateLimit = require('express-rate-limit')
-app.use('/hooks', rateLimit({
-  windowMs: 60_000,
-  max: 100,  // 100 req/min per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-}))
-```
-
-For per-source limits, key by source path:
-
-```js
-keyGenerator: (req) => `${req.ip}:${req.params.source}`,
+app.use('/hooks', rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false }))
 ```
 
 ### Body size cap
 
-Default is 1MB (`express.json({ limit: '1mb' })`). Most webhooks fit. If yours don't:
+Default is 1MB (the `bodyLimit` passed to `createApp`). Most webhooks fit. Raise it only if a source genuinely needs more; above 10MB, reject at the load balancer.
 
-- Tune up to 10MB if you genuinely need it
-- Above 10MB, you're getting attacked. Reject at the load balancer.
+### IP allowlist (where possible)
 
-### Failed delivery alerting
-
-If Resend goes down, your webhooks silently 500. Add alerting:
-
-```js
-async function sendEmailWithRetry(opts) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await resend.emails.send(opts)
-      return
-    } catch (e) {
-      if (attempt === 1) {
-        // Alert: webhooks falling through
-        await alertOps({ error: e.message, opts })
-        throw e
-      }
-    }
-  }
-}
-```
-
-`alertOps` could post to PagerDuty, Slack, or just write to a dead-letter file.
-
-### IP allowlist (when possible)
-
-Stripe publishes their webhook IPs. So does GitHub. Other providers do too. Whitelist them at the firewall:
-
-```nginx
-# nginx
-location /hooks/stripe {
-  allow 3.18.12.63;
-  allow 3.130.192.231;
-  allow 13.235.14.237;
-  # ... full list at https://stripe.com/files/ips/ips_webhooks.txt
-  deny all;
-  proxy_pass http://localhost:3000;
-}
-```
-
-Combined with HMAC, this is belt-and-braces.
-
-### Replay protection
-
-The basic verifier doesn't prevent replays. If an attacker captures a valid request, they can replay it forever.
-
-For Stripe, use `stripe.webhooks.constructEvent` which checks the timestamp.
-
-For others, you'd need to track recent signatures (Redis) and reject duplicates within a window. Roughly 30 lines if you need it.
+Stripe and GitHub publish their webhook IP ranges. Allowlist them at the firewall as belt-and-braces alongside HMAC.
 
 ## Nice-to-have
 
+### Replay tooling
+
+The dead-letter file stores the original payload per line, so a short script can re-POST failures once the underlying problem is fixed. See [Retry-and-Dead-Letter](Retry-and-Dead-Letter) for an example.
+
 ### Queue ahead of this service
 
-If you process more than ~100 webhooks/sec or care about durability:
+If you process well beyond typical webhook volumes or need durability across hard crashes, run several instances behind a broker. The in-memory queue handles transient outages within a process; a broker handles process loss.
 
-```mermaid
-graph LR
-  W[Webhook source] --> LB[Load balancer]
-  LB --> Q[Redis queue]
-  Q --> S1[Worker 1]
-  Q --> S2[Worker 2]
-  S1 --> R[Resend]
-  S2 --> R
-```
+### Per-source metrics
 
-Use BullMQ (Redis-backed). Workers are this Express service minus the HTTP layer; they pop from the queue and email.
-
-Adds operational complexity. Only do this when the throughput math actually requires it.
-
-### Dead letter queue
-
-When email send fails after retries, persist the payload somewhere recoverable:
-
-```js
-// On final failure:
-await fs.appendFile(
-  '/var/lib/webhook-to-email/dead-letter.jsonl',
-  JSON.stringify({ ts: Date.now(), source, payload, error }) + '\n',
-)
-```
-
-Or push to S3, or to a Postgres `failed_webhooks` table. Replay later with a tiny script.
-
-### Webhook replay endpoint
-
-Useful for debugging:
-
-```js
-app.post('/admin/replay/:id', authMiddleware, async (req, res) => {
-  const event = await loadFromDeadLetter(req.params.id)
-  // re-run through normal processing
-})
-```
-
-Auth-gate this. It's a footgun.
-
-### Per-source health metrics
-
-Track per-source success rate and latency. When Stripe's success rate drops below 99 percent for an hour, get alerted.
+Expose per-source success rate and latency, and alert when a source's success rate drops.
 
 ## Skip these
 
-- **Database for every webhook** — adds I/O without benefit. Only persist on failure (dead letter).
-- **Complex retry policies** — one retry covers 95 percent of transient issues. More retries belong in a queue.
-- **Templated HTML emails with React Email** — the inline HTML in `src/index.js` is fine for ops emails. Save the design budget for customer-facing emails.
+- **A database for every webhook.** Only the failures are persisted, in the dead-letter file. That is enough for recovery.
+- **Hand-written HTML emails.** Templates return Markdown and the renderer styles it. Save the design budget for customer-facing email.
 
 ## Smoke test post-deploy
 
 ```bash
-# Verify the service is up
 curl https://your-domain.com/health
 # {"ok":true}
 
-# Verify a known source works (with valid signature)
-SECRET="..."
+SECRET="your-secret"
 BODY='{"test":true}'
-SIG=$(echo -n "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
 curl -X POST https://your-domain.com/hooks/smoketest \
   -H "Content-Type: application/json" \
   -H "X-Signature: sha256=$SIG" \
-  -d "$BODY"
+  --data-raw "$BODY"
+# 202 {"ok":true,"queued":true,...}
 
-# Check email arrived
+curl https://your-domain.com/dead-letter
+# confirm the count stays at 0
 ```

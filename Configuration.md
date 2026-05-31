@@ -1,88 +1,77 @@
 # Configuration
 
-Six env vars. Two required, four optional.
+Two required variables, the rest optional. All are read from the environment, and `.env.example` lists them.
 
 ## Required
 
 ### `RESEND_API_KEY`
 
-Resend API key. [Sign up at resend.com](https://resend.com), free tier ships 3,000 emails/month.
+Resend API key. [Sign up at resend.com](https://resend.com); the free tier ships 3,000 emails per month.
 
 ### `NOTIFY_EMAIL`
 
-Where every webhook email lands. Single recipient. For multi-recipient, comma-separate:
+Where every webhook email lands. Comma-separate for several recipients:
 
 ```
 NOTIFY_EMAIL=alice@team.com,bob@team.com
 ```
 
-## Optional
+## Optional: sender
 
 ### `FROM_EMAIL`
 
 Default: `webhooks@onresend.dev`
 
-In production, use your own verified domain. Resend's onresend.dev sender is fine for testing but flagged as spam by some receivers.
+In production, use your own verified domain. The default sender is fine for testing but flagged as spam by some receivers. Verify a domain in Resend, Domains, Add, then add the DNS records they show.
 
-To verify a domain: Resend → Domains → Add. Add the DNS records they show. Done in 5 minutes if you have DNS access.
+## Optional: HMAC verification
 
 ### `WEBHOOK_SECRET`
 
-If set, every request must include a valid HMAC-SHA256 signature in the `X-Signature`, `X-Hub-Signature-256`, or `X-Stripe-Signature` header.
-
-```
-WEBHOOK_SECRET=long-random-string-please
-```
-
-Generate one:
+If set, every request must include a valid HMAC signature. The verifier picks the scheme from the `:source` segment, so `/hooks/stripe` uses the Stripe profile, `/hooks/github` the GitHub profile, and so on. Generate a secret:
 
 ```bash
 openssl rand -hex 32
 ```
 
-When unset, signature verification is disabled. Use only for internal sources you trust.
+When unset, signature verification is disabled. See [HMAC-Verification](HMAC-Verification) for the per-provider detail.
+
+## Optional: fan-out
 
 ### `SLACK_WEBHOOK_URL`
 
-If set, every email is also posted to Slack via the incoming webhook URL.
+If set, every delivered event is also posted to Slack as a Block Kit message. Get one from Slack, Apps, Incoming Webhooks, Add to channel.
 
-```
-SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T.../B.../...
-```
+### `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 
-Get one from Slack → Apps → Incoming Webhooks → Add to channel.
+Both must be set for Telegram fan-out to activate. Create a bot with @BotFather to get the token, and resolve your chat id (for example via @userinfobot). See [Fan-Out](Fan-Out).
 
-The Slack message is plaintext (subject + first 2,500 chars of body in a code block). For richer formatting, edit `sendSlack()` in `src/index.js` to use Slack Block Kit.
+## Optional: retry and dead-letter
+
+### `RETRY_MAX_ATTEMPTS`
+
+Default: `5`. Delivery attempts before a job is dead-lettered.
+
+### `RETRY_BASE_DELAY_MS`
+
+Default: `500`. The base backoff delay, doubled each attempt.
+
+### `RETRY_MAX_DELAY_MS`
+
+Default: `30000`. The backoff cap.
+
+### `DEAD_LETTER_FILE`
+
+Default: `./data/dead-letter.jsonl`. Path for the dead-letter JSON Lines file. Mount a volume here in production so failures survive a redeploy. See [Retry-and-Dead-Letter](Retry-and-Dead-Letter).
+
+## Optional: server
 
 ### `PORT`
 
-Default: `3000`
-
-The port Express listens on.
+Default: `3000`. The port Express listens on.
 
 ## Limits and tuning
 
-The service is configured for typical webhook volumes. For higher load, consider:
-
-- **Body size**: 1MB limit (`express.json({ limit: '1mb' })`). Bump in `src/index.js` if needed.
-- **Connection limits**: Express defaults are generous. Behind nginx or your platform's load balancer, the limits there usually kick in first.
-- **Resend rate limits**: 100 emails/sec on free tier. If you exceed, scale up Resend or queue ahead of this service.
-
-## Per-route configuration (advanced)
-
-For different sources to email different recipients, route in the URL:
-
-```js
-// src/index.js
-const ROUTING = {
-  stripe: 'finance@team.com',
-  github: 'eng@team.com',
-  default: process.env.NOTIFY_EMAIL,
-}
-
-// in the handler:
-const recipient = ROUTING[source] || ROUTING.default
-await sendEmail({ to: recipient, ...formatted })
-```
-
-Roughly 20 lines of changes. Add when needed.
+- **Body size.** 1MB. Raise the `bodyLimit` passed to `createApp` in `src/app.js` if a source sends more.
+- **Recipients.** `NOTIFY_EMAIL` accepts a comma-separated list, passed straight to Resend.
+- **Resend rate limits.** The free tier caps the send rate. The retry queue absorbs short rate-limit spikes via backoff; sustained excess needs a higher Resend plan or several instances.

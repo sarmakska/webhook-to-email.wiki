@@ -28,48 +28,63 @@ curl -X POST http://localhost:3000/hooks/test \
   -d '{"hello": "world"}'
 ```
 
-Check your inbox. Email titled "Webhook · test" should arrive in 2-3 seconds.
+You get `202 {"ok":true,"queued":true,"subject":"Webhook: test"}` immediately. The background worker delivers the email, and one titled "Webhook: test" arrives within a couple of seconds.
+
+## What you should see
+
+- Server logs on start: `webhook-to-email listening on :3000`, plus a line per enabled feature (HMAC, Slack, Telegram, retry queue, dead-letter inbox).
+- On a hit: `[test] queued: Webhook: test`.
+- `202` returned to the source immediately.
+- The email arrives once the worker delivers it.
+
+## Inspect queue and failures
+
+```bash
+curl http://localhost:3000/            # { ok, service, uptime, queueDepth, deadLetters }
+curl http://localhost:3000/dead-letter # recent delivery failures
+```
 
 ## Add a real webhook source
 
 For Stripe:
 
-1. Stripe Dashboard → Developers → Webhooks → Add endpoint
-2. URL: `https://your-domain.com/hooks/stripe`
-3. Select events you want
-4. Copy the signing secret, set it as `WEBHOOK_SECRET` in `.env`
-5. Optionally drop `src/templates/stripe.js` for nice formatting (see [Per-Source Templates](Per-Source-Templates))
+1. Stripe dashboard, Developers, Webhooks, Add endpoint.
+2. URL `https://your-domain.com/hooks/stripe`.
+3. Copy the signing secret, set it as `WEBHOOK_SECRET` in `.env`.
+4. The bundled `src/templates/stripe.js` formats `invoice.paid` and `customer.subscription.created`.
 
 For GitHub:
 
-1. Repo → Settings → Webhooks → Add
-2. URL: `https://your-domain.com/hooks/github`
-3. Content type: `application/json`
-4. Secret: your `WEBHOOK_SECRET`
-5. Event: select what you want
+1. Repo, Settings, Webhooks, Add.
+2. URL `https://your-domain.com/hooks/github`, content type `application/json`, secret set to your `WEBHOOK_SECRET`.
+3. Choose the events you want.
 
-## Add Slack fan-out
+See [HMAC-Verification](HMAC-Verification) for every provider and [Per-Source-Templates](Per-Source-Templates) for formatting.
+
+## Add fan-out
 
 ```
 SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T.../B.../...
+TELEGRAM_BOT_TOKEN=123456:ABC-DEF...
+TELEGRAM_CHAT_ID=123456789
 ```
 
-Restart. Now every webhook also goes to Slack.
+Restart, and every delivered event is also posted to Slack and Telegram. See [Fan-Out](Fan-Out).
 
-## What you should see
+## Send a signed test
 
-- Server logs: `webhook-to-email listening on :3000`
-- On hit: `[stripe] delivered: Invoice paid · 99.00 GBP`
-- Email arrives within 2-3 seconds
-- Slack message arrives within 1 second
-- 200 returned to the source service
+```bash
+WEBHOOK_SECRET=your-secret ./examples/curl-test.sh
+```
+
+The script computes a valid `X-Signature` header so the request passes verification.
 
 ## If something breaks
 
 | Problem | Fix |
 |---|---|
 | `RESEND_API_KEY and NOTIFY_EMAIL must be set` | Edit `.env` |
-| 401 on webhook calls | Wrong `WEBHOOK_SECRET` or missing signature |
-| Emails not arriving | Check Resend dashboard for bounces, verify sender domain |
-| Slack messages missing | Verify the Slack webhook URL is still active |
-| 500 from `/hooks/...` | Check server logs, usually a malformed template |
+| 401 on webhook calls | Wrong `WEBHOOK_SECRET`, missing signature, or wrong source path |
+| 202 but no email | Check `GET /dead-letter`; the failure and its error are listed there |
+| Slack or Telegram missing | Fan-out is best effort; check the stdout warning and the credentials |
+| Jobs piling in dead-letter | Read the `error` field; usually an invalid key or unverified sender |

@@ -8,16 +8,31 @@ Put a JS file in `src/templates/<source>.js` exporting a single function:
 
 ```js
 module.exports = function format(payload) {
-  // Inspect payload, return { subject, text, html }
+  // Inspect payload, return { subject, markdown }
   // OR return null to fall through to the default formatter.
 }
 ```
 
-POST to `/hooks/<source>` and your template fires.
+POST to `/hooks/<source>` and the template fires. The renderer turns your `markdown` into a styled HTML body and a plain-text fallback, so you only write Markdown. All payload values are HTML-escaped during rendering.
 
-## Stripe
+## Return shape
 
-Verify signature header: `Stripe-Signature: t=<ts>,v1=<sig>` (the verifier in `src/index.js` handles this).
+```
+{
+  subject: string,    // email subject (no Markdown)
+  markdown: string,   // rich body; HTML and text are derived from it
+}
+```
+
+You may also return explicit `text` and `html` fields to override the derived ones, but the Markdown path is the recommended one. Returning `null` falls through to the default formatter, which renders the JSON payload as a Markdown code block. Throwing logs a warning and also falls through, so a broken template never errors the request.
+
+## Supported Markdown
+
+The in-repo renderer covers what notification emails need: `#`, `##`, `###` headings, `**bold**`, `*italic*`, `` `inline code` ``, fenced code blocks, `[links](https://...)`, bullet and numbered lists, blockquotes, and horizontal rules. Anything else is treated as paragraph text.
+
+## Bundled: Stripe
+
+Taken from `src/templates/stripe.js`.
 
 ```js
 module.exports = function format(p) {
@@ -25,55 +40,54 @@ module.exports = function format(p) {
     const inv = p.data?.object || {}
     const amount = ((inv.amount_paid || 0) / 100).toFixed(2)
     const ccy = (inv.currency || 'gbp').toUpperCase()
-    return {
-      subject: `Invoice paid · ${amount} ${ccy}`,
-      text: `Customer: ${inv.customer_email}\nInvoice: ${inv.number}\nAmount: ${amount} ${ccy}`,
-      html: `<h2>Invoice paid</h2>
-<p><b>Customer:</b> ${inv.customer_email}</p>
-<p><b>Amount:</b> ${amount} ${ccy}</p>
-<p><a href="${inv.hosted_invoice_url}">View on Stripe</a></p>`,
-    }
-  }
-  if (p.type === 'customer.subscription.created') {
-    return { subject: `New subscription · ${p.data.object.id}`, text: '...', html: '...' }
+    const lines = [
+      '# Invoice paid',
+      '',
+      `**Amount:** ${amount} ${ccy}`,
+      `**Customer:** ${inv.customer_email || '?'}`,
+      `**Invoice:** ${inv.number || inv.id || '?'}`,
+    ]
+    if (inv.hosted_invoice_url) lines.push('', `[View on Stripe](${inv.hosted_invoice_url})`)
+    return { subject: `Invoice paid: ${amount} ${ccy}`, markdown: lines.join('\n') }
   }
   return null
 }
 ```
 
-Use Stripe webhook signing secret as `WEBHOOK_SECRET`.
+Use the Stripe webhook signing secret as `WEBHOOK_SECRET`. The stripe verifier profile validates the timestamped signature.
 
-## GitHub
+## Bundled: GitHub
 
-GitHub sends `X-Hub-Signature-256: sha256=<hex>` (handled).
+Taken from `src/templates/github.js`. Handles pushes and pull requests.
 
 ```js
 module.exports = function format(p) {
   if (p.commits && p.repository) {
     const repo = p.repository.full_name
     const branch = (p.ref || '').replace('refs/heads/', '')
-    return {
-      subject: `${p.commits.length} commit · ${repo}@${branch}`,
-      text: p.commits.map((c) => `- ${c.message.split('\n')[0]} (${c.author.name})`).join('\n'),
-      html: `<h2>${repo} · ${branch}</h2>
-<ul>${p.commits.map((c) => `<li><b>${c.author.name}:</b> ${c.message.split('\n')[0]}</li>`).join('')}</ul>
-<p><a href="${p.compare}">View on GitHub</a></p>`,
-    }
+    const count = p.commits.length
+    const lines = [
+      `# ${count} commit${count === 1 ? '' : 's'} to ${repo}@${branch}`,
+      '',
+      ...p.commits.map((c) => `- ${c.message.split('\n')[0]} (${c.author?.name || 'unknown'})`),
+    ]
+    if (p.compare) lines.push('', `[View diff on GitHub](${p.compare})`)
+    return { subject: `${count} commit${count === 1 ? '' : 's'}: ${repo}@${branch}`, markdown: lines.join('\n') }
   }
   if (p.pull_request) {
+    const pr = p.pull_request
     return {
-      subject: `PR ${p.action} · #${p.pull_request.number} · ${p.pull_request.title}`,
-      text: `${p.pull_request.user.login} ${p.action} PR\n${p.pull_request.html_url}`,
-      html: `<h2>${p.pull_request.title}</h2><p>${p.pull_request.user.login} ${p.action}</p>`,
+      subject: `PR ${p.action}: #${pr.number} ${pr.title}`,
+      markdown: [`# PR #${pr.number}: ${pr.title}`, '', `**${pr.user?.login}** ${p.action} this pull request.`, '', `[${pr.html_url}](${pr.html_url})`].join('\n'),
     }
   }
   return null
 }
 ```
 
-Configure in your repo: Settings → Webhooks → Add webhook. Content type JSON, secret = your `WEBHOOK_SECRET`.
+## Bundled: Cal.com
 
-## Cal.com
+Taken from `src/templates/cal.js`.
 
 ```js
 module.exports = function format(p) {
@@ -81,88 +95,63 @@ module.exports = function format(p) {
     const b = p.payload || p
     const a = b.attendees?.[0] || {}
     return {
-      subject: `New booking · ${a.name} · ${b.title}`,
-      text: `With: ${a.name} <${a.email}>\nWhen: ${b.startTime}\nTimezone: ${a.timeZone}`,
-      html: `<h2>New booking</h2>
-<p><b>Title:</b> ${b.title}</p>
-<p><b>Attendee:</b> ${a.name} (${a.email})</p>
-<p><b>When:</b> ${b.startTime}</p>`,
+      subject: `New booking: ${a.name || 'Someone'} - ${b.title || ''}`.trim(),
+      markdown: [
+        '# New booking',
+        '',
+        `**Title:** ${b.title || '-'}`,
+        `**Attendee:** ${a.name || '?'} (${a.email || ''})`,
+        `**Start:** ${b.startTime || '?'}`,
+      ].join('\n'),
     }
   }
   return null
 }
 ```
 
-Configure: cal.com Workflows → Webhooks. Pick `BOOKING_CREATED` event. Set secret if you want signature verification.
+## Bundled: Linear
 
-## Typeform
-
-Typeform doesn't sign webhooks by default. Either skip `WEBHOOK_SECRET` or add Typeform's HMAC secret in their UI.
+Taken from `src/templates/linear.js`. Handles issue create and update.
 
 ```js
 module.exports = function format(p) {
-  if (p.event_type === 'form_response') {
-    const r = p.form_response
-    const answers = (r.answers || []).map((a) => {
-      const q = (r.definition.fields.find((f) => f.id === a.field.id) || {}).title || a.field.ref
-      const val = a.text || a.email || a.number || a.choice?.label || a.boolean
-      return `${q}: ${val}`
-    }).join('\n')
+  if (p.type === 'Issue' && (p.action === 'create' || p.action === 'update')) {
+    const d = p.data || {}
     return {
-      subject: `Typeform · ${r.definition.title}`,
-      text: answers,
-      html: `<h2>${r.definition.title}</h2><pre>${answers}</pre>`,
+      subject: `Linear ${p.action}: ${d.identifier || ''} ${d.title || ''}`.trim(),
+      markdown: [
+        `# ${d.identifier || 'Issue'}: ${d.title || 'Untitled'}`,
+        '',
+        `**State:** ${d.state?.name || '?'}`,
+        `**Priority:** ${d.priorityLabel || 'None'}`,
+        d.url ? `\n[Open in Linear](${d.url})` : '',
+      ].filter(Boolean).join('\n'),
     }
   }
   return null
 }
 ```
 
-## Linear
+## Filtering events
+
+To handle only some event types, return `null` for the rest:
 
 ```js
-module.exports = function format(p) {
-  if (p.type === 'Issue' && p.action === 'create') {
-    return {
-      subject: `New Linear issue · ${p.data.identifier} · ${p.data.title}`,
-      text: `${p.data.title}\n\n${p.data.description || ''}`,
-      html: `<h2>${p.data.title}</h2>
-<p><b>${p.data.identifier}</b> · ${p.data.priorityLabel || 'No priority'}</p>
-<p>${p.data.description || ''}</p>`,
-    }
-  }
-  return null
-}
-```
-
-Linear → Settings → Integrations → Webhooks. Subscribe to Issue events. HMAC SHA-256 in the webhook secret field.
-
-## Stripe Tip: filter by event type
-
-If you don't want every Stripe event, return `null` for unwanted ones:
-
-```js
-const WANTED = ['invoice.paid', 'customer.subscription.created', 'customer.subscription.deleted']
+const WANTED = ['invoice.paid', 'customer.subscription.created']
 module.exports = function format(p) {
   if (!WANTED.includes(p.type)) return null
   // ...
 }
 ```
 
-When the formatter returns `null`, the default formatter takes over (sends pretty-printed JSON). Or you could make it return `{ subject: 'ignored', skip: true }` and modify `index.js` to check for `skip` and return 200 without emailing. (Not implemented in the starter.)
+When the formatter returns `null`, the default formatter renders the payload as JSON.
 
-## Anatomy of a formatter return
+## Testing a template
 
-```ts
-{
-  subject: string,    // email subject
-  text: string,       // plain text body
-  html: string,       // html body
-}
+Templates are plain functions, so test them directly. The repo's `test/smoke.test.js` shows the pattern:
+
+```js
+const format = require('../src/templates/stripe.js')
+const out = format({ type: 'invoice.paid', data: { object: { amount_paid: 4200, currency: 'gbp' } } })
+assert.match(out.subject, /42\.00 GBP/)
 ```
-
-If you only return `text`, the email client will render it as monospace. Provide both for the best result.
-
-Return `null` when the payload doesn't match what your template handles. The default formatter takes over.
-
-Throwing an exception in the template logs a warning and falls through to the default formatter. The webhook still gets a 200 back.

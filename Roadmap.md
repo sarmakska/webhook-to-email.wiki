@@ -3,62 +3,46 @@
 ## Shipped
 
 - [x] Express server with `/hooks/:source` routing
-- [x] HMAC SHA-256 verification with multiple header names
-- [x] Per-source templates (Stripe, GitHub, Cal.com)
-- [x] Default JSON pretty-print formatter
-- [x] Resend email send with one retry
-- [x] Optional Slack fan-out
-- [x] Docker + docker-compose
+- [x] Per-provider HMAC verification (generic, GitHub, Cal.com, Linear, Stripe with timestamp replay protection)
+- [x] Per-source templates (Stripe, GitHub, Cal.com, Linear)
+- [x] Default JSON formatter
+- [x] Rich Markdown email rendering (HTML plus plain-text fallback)
+- [x] Retry queue with exponential backoff and full jitter
+- [x] Dead-letter inbox (JSONL plus in-memory ring) with a `GET /dead-letter` endpoint
+- [x] Slack Block Kit fan-out
+- [x] Telegram fan-out
+- [x] Comma-separated multi-recipient `NOTIFY_EMAIL`
+- [x] Graceful shutdown that flushes undelivered jobs to the dead-letter inbox
+- [x] End-to-end and unit test suites with fixtures
+- [x] Docker and docker-compose with a persistent dead-letter volume
 - [x] Health check endpoint
-- [x] MIT license
+- [x] MIT licence
 
-## Next up (planned)
+## Next up
 
-- [ ] **Per-route routing** — different sources to different recipients
-- [ ] **Skip-on-template** — let templates return `{ skip: true }` to drop unwanted events
-- [ ] **Multi-recipient parsing** — accept comma-separated `NOTIFY_EMAIL`
-- [ ] **More templates** — Sentry, PostHog, Plausible, Pipedream, Vercel deploy hooks
+- [ ] **Per-route routing.** Different sources to different recipients, driven by config.
+- [ ] **Skip-on-template.** Let a template return `{ skip: true }` to drop unwanted events.
+- [ ] **Dead-letter replay endpoint.** An authenticated `POST /dead-letter/:id/replay`.
+- [ ] **More templates.** Sentry, PostHog, Vercel deploy hooks.
 
 ## Wishlist (lower priority)
 
-- [ ] Replay endpoint with auth
-- [ ] Dead-letter queue (file or S3)
-- [ ] Redis queue for high-volume mode
-- [ ] Webhook signature timestamp checks (replay protection)
-- [ ] Rate limiting middleware
-- [ ] Per-source success-rate dashboard
-- [ ] Slack Block Kit formatting (richer messages)
+- [ ] Optional persistent queue backend for durability across hard crashes
+- [ ] Per-source success-rate metrics endpoint
+- [ ] Rate limiting middleware in the box
 
 ## Won't ship in this repo
 
-- **Multi-tenant SaaS** — that's a different product. Pipedream and similar exist.
-- **Visual workflow editor** — n8n / Zapier territory. Not the point of this tool.
-- **Heavy queue infrastructure** — if you need this, run BullMQ separately. Don't bloat this service.
+- **Multi-tenant SaaS.** A different product.
+- **Visual workflow editor.** n8n and Zapier territory.
+- **Heavy queue infrastructure baked in.** Run a broker in front if you need one.
 
 ## How to contribute
 
-PRs welcome. Same rules as the rest of my open source:
+PRs welcome. Small focused changes, one feature per PR, tests for new behaviour, and update the wiki and CHANGELOG when behaviour changes. New templates always welcome.
 
-- Small, focused changes
-- One feature per PR
-- New templates always welcome (drop in `src/templates/` with a doc snippet)
-- Update the wiki if behaviour changes
-- Tests appreciated, not mandatory
-- No framework swaps without strong justification
-
-I won't merge:
-
-- TypeScript rewrites (this is intentionally JS to keep the bar low for contributions)
-- Class-based refactors
-- ORM dependencies (no DB by design)
-- New dependencies that are reimplementations of standard lib
+I will not merge TypeScript rewrites (this stays JavaScript by design), framework swaps without strong justification, ORM dependencies (no database by design), or dependencies that reimplement the standard library.
 
 ## Versioning
 
-Semver. Breaking changes bump major. New features bump minor. Bug fixes bump patch.
-
-Current: 1.0.0
-
-## Releases
-
-[GitHub Releases](https://github.com/sarmakska/webhook-to-email/releases) for the changelog.
+Semver. Breaking changes bump major, new features bump minor, fixes bump patch. See [CHANGELOG](https://github.com/sarmakska/webhook-to-email/blob/main/CHANGELOG.md) and [GitHub Releases](https://github.com/sarmakska/webhook-to-email/releases).
