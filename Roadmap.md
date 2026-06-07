@@ -11,6 +11,8 @@
 - [x] Dead-letter inbox (JSONL plus in-memory ring) with a `GET /dead-letter` endpoint
 - [x] Slack Block Kit fan-out
 - [x] Telegram fan-out
+- [x] Skip-on-template (`{ skip: true }`) to drop events without delivering
+- [x] Authenticated dead-letter replay endpoint (`POST /dead-letter/:id/replay`)
 - [x] Comma-separated multi-recipient `NOTIFY_EMAIL`
 - [x] Graceful shutdown that flushes undelivered jobs to the dead-letter inbox
 - [x] End-to-end and unit test suites with fixtures
@@ -21,8 +23,7 @@
 ## Next up
 
 - [ ] **Per-route routing.** Different sources to different recipients, driven by config.
-- [ ] **Skip-on-template.** Let a template return `{ skip: true }` to drop unwanted events.
-- [ ] **Dead-letter replay endpoint.** An authenticated `POST /dead-letter/:id/replay`.
+- [ ] **Bulk dead-letter replay.** Replay every stored failure for a source in one call.
 - [ ] **More templates.** Sentry, PostHog, Vercel deploy hooks.
 
 ## Wishlist (lower priority)

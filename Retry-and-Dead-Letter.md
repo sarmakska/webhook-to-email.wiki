@@ -50,9 +50,34 @@ curl 'http://localhost:3000/dead-letter?limit=200'
 
 The endpoint returns failures most recent first. Because entries contain the original payload, keep this endpoint behind your platform auth or a private network if your payloads are sensitive.
 
-### Replay failures
+### Replay failures (built-in endpoint)
 
-The stored `payload` is the original webhook body, so replay is a short script that re-POSTs each line:
+Set `WEBHOOK_REPLAY_TOKEN` to enable an authenticated replay endpoint. It re-renders a stored failure from its saved payload and re-enqueues it for delivery. This skips the verifier and the source entirely, so it is the right tool once you have fixed a template or a flaky provider has recovered.
+
+```bash
+# find the id of the failure you want to replay
+curl http://localhost:3000/dead-letter | jq -r '.items[0].id'
+
+# replay it
+curl -X POST http://localhost:3000/dead-letter/<id>/replay \
+  -H "Authorization: Bearer $WEBHOOK_REPLAY_TOKEN"
+```
+
+A success returns `202 {"ok":true,"replayed":true}` and removes the entry from the in-memory inbox. The original line stays in the JSONL audit log on disk, so the record of the failure is never lost. Behaviour by case:
+
+| Condition | Response |
+|---|---|
+| `WEBHOOK_REPLAY_TOKEN` unset | `404` (endpoint disabled) |
+| Missing or wrong bearer token | `401` |
+| Unknown id (aged out of the ring, or never existed) | `404` |
+| Template now returns `{ skip: true }` | `200 {"replayed":false,"skipped":true}`, entry removed |
+| Valid token and id | `202`, entry re-enqueued and removed |
+
+The token is compared in constant time. Because the in-memory ring holds the most recent 100 failures by default, replay the endpoint targets those; older entries live only in the JSONL file.
+
+### Bulk replay from the file
+
+The stored `payload` is the original webhook body, so a full file replay is a short script that re-POSTs each line through the public hooks endpoint:
 
 ```bash
 while read -r line; do
@@ -64,7 +89,7 @@ while read -r line; do
 done < data/dead-letter.jsonl
 ```
 
-If `WEBHOOK_SECRET` is set you will need to sign each replayed request, since the verifier runs on replays too.
+If `WEBHOOK_SECRET` is set you will need to sign each replayed request, since the verifier runs on the hooks endpoint. The built-in `/dead-letter/:id/replay` endpoint avoids that because it re-enqueues directly.
 
 ## Graceful shutdown
 

@@ -36,6 +36,18 @@ openssl rand -hex 32
 
 When unset, signature verification is disabled. See [HMAC-Verification](HMAC-Verification) for the per-provider detail.
 
+## Optional: dead-letter replay
+
+### `WEBHOOK_REPLAY_TOKEN`
+
+If set, enables `POST /dead-letter/:id/replay` behind this bearer token, which re-enqueues a stored failure for another delivery attempt. While unset the endpoint returns `404`, so a public deployment cannot be probed. Generate one the same way as the HMAC secret:
+
+```bash
+openssl rand -hex 32
+```
+
+See [Retry-and-Dead-Letter](Retry-and-Dead-Letter) for the full replay flow.
+
 ## Optional: fan-out
 
 ### `SLACK_WEBHOOK_URL`

@@ -26,6 +26,16 @@ POST to `/hooks/<source>` and the template fires. The renderer turns your `markd
 
 You may also return explicit `text` and `html` fields to override the derived ones, but the Markdown path is the recommended one. Returning `null` falls through to the default formatter, which renders the JSON payload as a Markdown code block. Throwing logs a warning and also falls through, so a broken template never errors the request.
 
+There is one more return shape: `{ skip: true }`. It tells the service to drop the event entirely. Use it for noisy or low-value events you never want to see, where `null` would still email the raw JSON. The endpoint acknowledges a skip with `202 {"ok":true,"skipped":true}` and nothing is queued, delivered or dead-lettered. The bundled GitHub template uses this for zero-commit pushes, which is how branch deletes and tag-only pushes arrive.
+
+```js
+module.exports = function format(p) {
+  if (p.type === 'ping') return { skip: true }   // drop, do not email
+  if (!WANTED.includes(p.type)) return null       // fall through to JSON dump
+  // ...real formatting
+}
+```
+
 ## Supported Markdown
 
 The in-repo renderer covers what notification emails need: `#`, `##`, `###` headings, `**bold**`, `*italic*`, `` `inline code` ``, fenced code blocks, `[links](https://...)`, bullet and numbered lists, blockquotes, and horizontal rules. Anything else is treated as paragraph text.
@@ -66,6 +76,7 @@ module.exports = function format(p) {
     const repo = p.repository.full_name
     const branch = (p.ref || '').replace('refs/heads/', '')
     const count = p.commits.length
+    if (count === 0) return { skip: true }   // branch deletes and tag-only pushes
     const lines = [
       `# ${count} commit${count === 1 ? '' : 's'} to ${repo}@${branch}`,
       '',
